@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>PixelSnap</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- React & Babel -->
+    <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Google+Sans:wght@400;500;700&display=swap');
+        
+        :root {
+            --m3-background: #000000;
+            --m3-surface: #1C1B1F;
+        }
+
+        body {
+            font-family: 'Google Sans', sans-serif;
+            background-color: var(--m3-background);
+            margin: 0;
+            overflow: hidden;
+            -webkit-tap-highlight-color: transparent;
+            overscroll-behavior: none;
+            /* Nutzt dynamische Viewport-Einheiten für Chrome Mobile */
+            height: 100dvh; 
+            width: 100vw;
+            position: fixed;
+        }
+
+        .hide-scrollbar::-webkit-scrollbar { display: none; }
+        .hide-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+        .m3-card {
+            background-color: rgba(28, 27, 31, 0.9);
+            backdrop-filter: blur(20px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 28px;
+        }
+
+        .nav-indicator {
+            background-color: #44474E;
+            border-radius: 100px;
+            height: 32px;
+            width: 64px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+        }
+
+        video, .captured-image {
+            object-fit: cover;
+            width: 100%;
+            height: 100%;
+            background: #000;
+        }
+
+        .mirror { transform: scaleX(-1); }
+
+        .shutter-btn {
+            border: 6px solid white;
+            box-shadow: 0 0 20px rgba(0,0,0,0.4);
+        }
+
+        .pb-safe { padding-bottom: calc(env(safe-area-inset-bottom, 24px) + 8px); }
+        .pt-safe { padding-top: env(safe-area-inset-top, 24px); }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-app.js";
+        import { getAuth, signInAnonymously, onAuthStateChanged, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-auth.js";
+        import { getFirestore, collection, addDoc, onSnapshot, query, serverTimestamp, deleteDoc, doc, updateDoc, increment, arrayUnion, arrayRemove } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js";
+
+        window.FirebaseSDK = {
+            initializeApp, getAuth, signInAnonymously, onAuthStateChanged, signInWithCustomToken,
+            getFirestore, collection, addDoc, onSnapshot, query, serverTimestamp, deleteDoc, doc, updateDoc, increment, arrayUnion, arrayRemove
+        };
+    </script>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef } = React;
+        
+        function App() {
+            const sdk = window.FirebaseSDK;
+            if (!sdk) return <div className="h-screen flex items-center justify-center text-white bg-black text-center p-10">Lade System...</div>;
+
+            const { 
+                initializeApp, getAuth, signInAnonymously, onAuthStateChanged, signInWithCustomToken,
+                getFirestore, collection, addDoc, onSnapshot, query, serverTimestamp, deleteDoc, doc
+            } = sdk;
+
+            const firebaseConfig = typeof __firebase_config !== 'undefined' 
+                ? JSON.parse(__firebase_config) 
+                : {
+                    apiKey: "AIzaSyDwT2_FnKsIFrJ6snDbCeqWlJdQaupxjQg",
+                    authDomain: "pixelsnap-b972d.firebaseapp.com",
+                    projectId: "pixelsnap-b972d",
+                    storageBucket: "pixelsnap-b972d.firebasestorage.app",
+                    messagingSenderId: "474320565702",
+                    appId: "1:474320565702:web:c65629aaf82ddddf42eec7"
+                };
+
+            const appId = typeof __app_id !== 'undefined' ? __app_id : 'pixelsnap-b972d';
+
+            const [user, setUser] = useState(null);
+            const [username, setUsername] = useState(localStorage.getItem('ps_user') || '');
+            const [isLoggedIn, setIsLoggedIn] = useState(!!localStorage.getItem('ps_user'));
+            const [activeTab, setActiveTab] = useState('camera'); 
+            const [snaps, setSnaps] = useState([]);
+            const [loading, setLoading] = useState(false);
+            const [selectedSnapId, setSelectedSnapId] = useState(null);
+            const [facingMode, setFacingMode] = useState('user'); 
+            const [authReady, setAuthReady] = useState(false);
+            const [cameraError, setCameraError] = useState(null);
+            
+            const videoRef = useRef(null);
+            const dbRef = useRef(null);
+            const authRef = useRef(null);
+
+            const selectedSnap = snaps.find(s => s.id === selectedSnapId);
+
+            useEffect(() => {
+                const app = initializeApp(firebaseConfig);
+                authRef.current = getAuth(app);
+                dbRef.current = getFirestore(app);
+                
+                const initAuth = async () => {
+                    try {
+                        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                            await signInWithCustomToken(authRef.current, __initial_auth_token);
+                        } else {
+                            await signInAnonymously(authRef.current);
+                        }
+                    } catch (err) {
+                        try { await signInAnonymously(authRef.current); } catch(e) {}
+                    }
+                };
+                
+                initAuth();
+                const unsubscribe = onAuthStateChanged(authRef.current, (u) => {
+                    if (u) {
+                        setUser(u);
+                        setAuthReady(true);
+                    }
+                });
+                return () => unsubscribe();
+            }, []);
+
+            useEffect(() => {
+                if (!authReady || !user || !isLoggedIn || !dbRef.current) return;
+
+                const snapsCollection = collection(dbRef.current, 'artifacts', appId, 'public', 'data', 'snaps');
+                
+                const unsubscribe = onSnapshot(snapsCollection, (s) => {
+                    const list = s.docs.map(d => ({ id: d.id, ...d.data() }));
+                    const sorted = list.sort((a, b) => {
+                        const timeA = a.createdAt?.toMillis() || 0;
+                        const timeB = b.createdAt?.toMillis() || 0;
+                        return timeB - timeA;
+                    });
+                    setSnaps(sorted);
+                }, (err) => {
+                    if (err.code === 'permission-denied') {
+                        setAuthReady(false);
+                        signInAnonymously(authRef.current);
+                    }
+                });
+                
+                return () => unsubscribe();
+            }, [authReady, user, isLoggedIn]);
+
+            useEffect(() => {
+                let stream = null;
+                const startCamera = async () => {
+                    if (activeTab === 'camera' && isLoggedIn && !selectedSnapId) {
+                        setCameraError(null);
+                        const constraints = { 
+                            video: { 
+                                facingMode: facingMode, 
+                                width: { ideal: 1280 }, 
+                                height: { ideal: 720 } 
+                            } 
+                        };
+                        try {
+                            stream = await navigator.mediaDevices.getUserMedia(constraints);
+                            if (videoRef.current) {
+                                videoRef.current.srcObject = stream;
+                                await videoRef.current.play();
+                            }
+                        } catch (err) {
+                            console.error("Kamerafehler:", err);
+                            setCameraError("Kamera konnte nicht gestartet werden. Bitte Berechtigung prüfen.");
+                        }
+                    }
+                };
+                
+                startCamera();
+                return () => {
+                    if (stream) {
+                        stream.getTracks().forEach(t => t.stop());
+                    }
+                };
+            }, [activeTab, isLoggedIn, selectedSnapId, facingMode]);
+
+            useEffect(() => { if (window.lucide) lucide.createIcons(); });
+
+            const takePhoto = async () => {
+                if (loading || !videoRef.current || !dbRef.current || !user || !authReady) return;
+                setLoading(true);
+                try {
+                    const canvas = document.createElement('canvas');
+                    canvas.width = videoRef.current.videoWidth;
+                    canvas.height = videoRef.current.videoHeight;
+                    const ctx = canvas.getContext('2d');
+                    if (facingMode === 'user') { ctx.translate(canvas.width, 0); ctx.scale(-1, 1); }
+                    ctx.drawImage(videoRef.current, 0, 0);
+                    const base64Image = canvas.toDataURL('image/jpeg', 0.6);
+                    await addDoc(collection(dbRef.current, 'artifacts', appId, 'public', 'data', 'snaps'), {
+                        sender: username,
+                        senderId: user.uid,
+                        image: base64Image,
+                        createdAt: serverTimestamp()
+                    });
+                    setActiveTab('chat');
+                } catch (e) { console.error(e); } finally { setLoading(false); }
+            };
+
+            if (!isLoggedIn) {
+                return (
+                    <div className="h-screen bg-black flex items-center justify-center p-8">
+                        <div className="w-full max-sm m3-card p-10 shadow-2xl animate-in fade-in zoom-in-95 duration-500">
+                            <div className="w-16 h-16 bg-blue-400 rounded-3xl flex items-center justify-center mb-8">
+                                <i data-lucide="zap" className="text-black w-8 h-8"></i>
+                            </div>
+                            <h1 className="text-4xl font-bold text-white mb-2">PixelSnap</h1>
+                            <p className="text-white/50 text-sm">Gib einen Namen ein, um Snaps zu teilen.</p>
+                            <input 
+                                type="text" placeholder="Dein Name" 
+                                className="w-full bg-white/5 border border-white/10 rounded-2xl p-5 text-white my-8 outline-none focus:border-blue-400 transition-colors"
+                                onChange={e => setUsername(e.target.value)}
+                                onKeyDown={e => e.key === 'Enter' && username.trim() && (localStorage.setItem('ps_user', username), setIsLoggedIn(true))}
+                            />
+                            <button 
+                                onClick={() => {if(username.trim()){localStorage.setItem('ps_user', username); setIsLoggedIn(true)}}}
+                                className="w-full bg-blue-400 text-black font-bold py-5 rounded-full active:scale-95 transition-transform"
+                            >Starten</button>
+                        </div>
+                    </div>
+                );
+            }
+
+            return (
+                <div className="h-[100dvh] w-full flex flex-col bg-black text-white relative overflow-hidden">
+                    <header className="fixed top-0 w-full z-40 p-6 pt-safe flex justify-between items-center pointer-events-none">
+                        <div className="bg-black/40 backdrop-blur-xl px-5 py-2.5 rounded-full border border-white/10 flex items-center gap-3 pointer-events-auto">
+                            <div className="w-7 h-7 bg-blue-400 rounded-full flex items-center justify-center text-[11px] text-black font-bold">{username[0]?.toUpperCase()}</div>
+                            <span className="text-sm font-bold truncate max-w-[100px]">{username}</span>
+                        </div>
+                        <button 
+                            onClick={() => setFacingMode(prev => prev === 'user' ? 'environment' : 'user')}
+                            className={`p-3 bg-black/40 backdrop-blur-xl rounded-full border border-white/10 pointer-events-auto active:rotate-180 transition-transform duration-500 ${activeTab !== 'camera' ? 'hidden' : ''}`}
+                        >
+                            <i data-lucide="refresh-cw" className="w-5 h-5"></i>
+                        </button>
+                    </header>
+
+                    <main className="flex-1 relative overflow-hidden">
+                        {activeTab === 'camera' && (
+                            <div className="h-full w-full relative bg-zinc-900">
+                                <video ref={videoRef} autoPlay playsInline muted className={facingMode === 'user' ? 'mirror' : ''} />
+                                {cameraError && (
+                                    <div className="absolute inset-0 flex flex-col items-center justify-center p-10 text-center bg-black/80">
+                                        <i data-lucide="camera-off" className="w-12 h-12 mb-4 text-red-400"></i>
+                                        <p className="text-sm font-medium">{cameraError}</p>
+                                    </div>
+                                )}
+                                <div className="absolute bottom-12 w-full flex justify-center items-center px-10">
+                                    <button onClick={takePhoto} disabled={loading || !!cameraError} className="shutter-btn w-20 h-20 rounded-full flex items-center justify-center p-1.5 active:scale-90 transition-all disabled:opacity-50">
+                                        <div className={`w-full h-full rounded-full ${loading ? 'bg-blue-400 animate-pulse' : 'bg-white'}`}></div>
+                                    </button>
+                                </div>
+                            </div>
+                        )}
+
+                        {activeTab === 'chat' && (
+                            <div className="h-full w-full pt-32 overflow-y-auto hide-scrollbar px-6 pb-24">
+                                <div className="flex justify-between items-center mb-8">
+                                    <h2 className="text-4xl font-bold tracking-tight">Feed</h2>
+                                    <span className="bg-white/10 px-4 py-1.5 rounded-full text-[10px] font-bold text-white/60 tracking-widest uppercase">{snaps.length} Snaps</span>
+                                </div>
+                                <div className="grid grid-cols-2 gap-4">
+                                    {snaps.map(snap => (
+                                        <div key={snap.id} className="aspect-[3/4.5] relative rounded-[32px] overflow-hidden border border-white/5 active:scale-95 transition-transform bg-zinc-900" onClick={() => setSelectedSnapId(snap.id)}>
+                                            <img src={snap.image} className="w-full h-full object-cover" loading="lazy" />
+                                            <div className="absolute bottom-0 left-0 w-full p-5 bg-gradient-to-t from-black/90 to-transparent">
+                                                <p className="text-xs font-bold truncate opacity-80">{snap.sender}</p>
+                                            </div>
+                                        </div>
+                                    ))}
+                                    {snaps.length === 0 && (
+                                        <div className="col-span-2 py-20 text-center opacity-30">
+                                            <i data-lucide="image" className="w-12 h-12 mx-auto mb-4"></i>
+                                            <p className="text-sm">Noch keine Snaps vorhanden</p>
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+                        )}
+
+                        {activeTab === 'profile' && (
+                            <div className="h-full w-full flex flex-col items-center pt-36 px-10">
+                                <div className="w-32 h-32 bg-blue-400 rounded-[44px] flex items-center justify-center text-5xl font-bold text-black mb-8 shadow-2xl">
+                                    {username[0]?.toUpperCase()}
+                                </div>
+                                <h2 className="text-3xl font-bold mb-2">{username}</h2>
+                                <p className="text-white/40 mb-12 text-sm uppercase tracking-widest">PixelSnap Member</p>
+                                <button onClick={() => {localStorage.clear(); location.reload();}} className="w-full py-5 rounded-[24px] bg-red-500/10 text-red-400 font-bold border border-red-500/20 active:scale-95 transition-all">Abmelden</button>
+                            </div>
+                        )}
+                    </main>
+
+                    {selectedSnap && (
+                        <div className="fixed inset-0 z-[100] bg-black flex flex-col animate-in fade-in duration-300" onClick={() => setSelectedSnapId(null)}>
+                            <div className="absolute top-0 w-full p-8 pt-safe flex justify-between items-center z-10 bg-gradient-to-b from-black/80 to-transparent">
+                                <div className="flex items-center gap-4">
+                                    <div className="w-9 h-9 bg-blue-400 rounded-full flex items-center justify-center text-black font-bold text-sm">{selectedSnap.sender[0]}</div>
+                                    <p className="font-bold text-lg">{selectedSnap.sender}</p>
+                                </div>
+                                <button onClick={(e) => { e.stopPropagation(); setSelectedSnapId(null); }} className="w-10 h-10 bg-white/10 rounded-full flex items-center justify-center active:scale-90 transition-transform"><i data-lucide="x"></i></button>
+                            </div>
+                            <img src={selectedSnap.image} className="flex-1 w-full h-full object-contain" />
+                            <div className="absolute bottom-10 w-full px-10 flex justify-center items-center bg-gradient-to-t from-black/80 to-transparent pb-10">
+                                <p className="text-sm text-white/50 italic tracking-widest">Tippen zum Schließen</p>
+                            </div>
+                        </div>
+                    )}
+
+                    <nav className="bg-black/95 backdrop-blur-2xl border-t border-white/5 flex justify-around items-center pt-4 pb-safe px-6 z-50">
+                        <button onClick={() => setActiveTab('chat')} className={`flex flex-col items-center flex-1 gap-2 transition-colors ${activeTab === 'chat' ? 'text-blue-400' : 'text-white/20'}`}>
+                            <div className={activeTab === 'chat' ? 'nav-indicator' : 'h-8 flex items-center'}><i data-lucide="layout-grid" className="w-5 h-5"></i></div>
+                            <span className="text-[10px] font-bold">FEED</span>
+                        </button>
+                        <button onClick={() => setActiveTab('camera')} className={`flex flex-col items-center flex-1 gap-2 transition-colors ${activeTab === 'camera' ? 'text-blue-400' : 'text-white/20'}`}>
+                            <div className={activeTab === 'camera' ? 'nav-indicator' : 'h-8 flex items-center'}><i data-lucide="camera" className="w-5 h-5"></i></div>
+                            <span className="text-[10px] font-bold">SNAP</span>
+                        </button>
+                        <button onClick={() => setActiveTab('profile')} className={`flex flex-col items-center flex-1 gap-2 transition-colors ${activeTab === 'profile' ? 'text-blue-400' : 'text-white/20'}`}>
+                            <div className={activeTab === 'profile' ? 'nav-indicator' : 'h-8 flex items-center'}><i data-lucide="user" className="w-5 h-5"></i></div>
+                            <span className="text-[10px] font-bold">PROFIL</span>
+                        </button>
+                    </nav>
+                </div>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
